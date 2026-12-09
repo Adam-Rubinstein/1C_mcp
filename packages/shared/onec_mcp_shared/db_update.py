@@ -48,8 +48,9 @@ def config_saved_without_db_update(log_text: str) -> bool:
 
 
 def _marker_path() -> Path:
-    root = Path(env("DUMP_TMP_ROOT", str(Path.cwd() / ".tmp")) or ".tmp")
-    return root / "gates" / "db_update_required.json"
+    from .work_gates import _gates_root
+
+    return _gates_root() / "db_update_required.json"
 
 
 def _ib_key(ib_path: str | Path) -> str:

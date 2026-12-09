@@ -27,8 +27,12 @@ def test_phrase_is_not_config_accept_only():
     assert not log_has_db_update("\ufeff")
 
 
+def _use_gates(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("MCP_GATES_ROOT", str(tmp_path / "gates"))
+
+
 def test_marker_blocks_until_phrase(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("DUMP_TMP_ROOT", str(tmp_path))
+    _use_gates(monkeypatch, tmp_path)
     ib = tmp_path / "InfoBase3"
     ib.mkdir()
     assert db_update_pending(ib) is None
@@ -55,7 +59,7 @@ def test_enterprise_refused_while_marker_set(tmp_path: Path, monkeypatch: pytest
 
     ib = tmp_path / "InfoBase3"
     ib.mkdir()
-    monkeypatch.setenv("DUMP_TMP_ROOT", str(tmp_path))
+    _use_gates(monkeypatch, tmp_path)
     monkeypatch.setenv("ONEC_IB_WORK", str(ib))
     mark_db_update_required(ib, reason="load_objects", task="6647")
     popped: list[list[str]] = []
@@ -85,7 +89,7 @@ def test_reopen_does_not_wait_when_enterprise_refused(
 
     ib = tmp_path / "InfoBase3"
     ib.mkdir()
-    monkeypatch.setenv("DUMP_TMP_ROOT", str(tmp_path))
+    _use_gates(monkeypatch, tmp_path)
     monkeypatch.setenv("ONEC_IB_WORK", str(ib))
     mark_db_update_required(ib, reason="load_objects", task="6647")
     monkeypatch.setattr(
