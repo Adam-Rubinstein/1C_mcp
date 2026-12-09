@@ -21,6 +21,12 @@ from onec_mcp_shared import (  # noqa: E402
     write_list_file,
 )
 from onec_mcp_shared.server_run import make_mcp, run_mcp  # noqa: E402
+from onec_mcp_shared.db_update import (  # noqa: E402
+    clear_db_update_required,
+    log_has_db_update,
+    mark_db_update_required,
+    read_designer_log,
+)
 from onec_mcp_shared.session import with_managed_session  # noqa: E402
 from onec_mcp_shared.adopt_check import check_adopted_uuids  # noqa: E402
 from onec_mcp_shared.config_root import (  # noqa: E402
@@ -134,6 +140,7 @@ def _health_payload(verbose: bool = False) -> dict:
             "prepare_new_main_object",
             "restore_configuration_ext",
             "load_objects",
+            "update_db_cfg",
             "load_health",
         ],
         "mcpLoadRev": env("MCP_LOAD_REV") or "8-storage-attach-work",
@@ -1085,7 +1092,7 @@ def load_objects(
     attach = True if _is_work_target(t) else False
 
     def _do_load():
-        return run_designer(
+        result = run_designer(
             args,
             work_dir=work,
             objects=canon,
@@ -1093,6 +1100,17 @@ def load_objects(
             attach_storage=attach,
             extension_storage=bool(ext_name),
         )
+        if (
+            _is_work_target(t)
+            and result.exit_code == 0
+            and not result.storage_error
+            and not result.storage_offline
+            and not result.storage_access_error
+            and not result.objects_to_get
+            and not result.objects_to_capture
+        ):
+            mark_db_update_required(ib, reason="load_objects", task=task or "")
+        return result
 
     session_meta = None
     load_reopen_designer = (
@@ -1148,7 +1166,10 @@ def load_objects(
         payload["ok"] = False
     else:
         payload["ok"] = True
-        payload["message"] = "Load finished. If metadata structure changed, update database configuration in Designer."
+        payload["message"] = (
+            "Load finished. On WORK call update_db_cfg before Enterprise. "
+            "Enterprise stays blocked until the database-update phrase is in the log."
+        )
         if _is_work_target(t):
             post_dir = work / "post-load-snapshot"
             post_session_meta = None
@@ -1231,6 +1252,138 @@ def load_objects(
         payload["userAction"] = session_meta["userAction"]
     if session_meta and session_meta.get("warning") and not payload.get("sessionWarning"):
         payload["sessionWarning"] = session_meta["warning"]
+    return json_result(payload)
+
+
+@mcp.tool(name="update_db_cfg")
+def update_db_cfg(
+    target: str = "work",
+    confirm: bool = False,
+    manage_session: bool = False,
+    force_close: bool = False,
+    reopen_designer: bool = False,
+) -> str:
+    """Update the WORK/DEV database from the saved configuration.
+
+    On WORK, Enterprise stays blocked until designer.out contains
+    «Обновление конфигурации базы данных успешно завершено».
+    """
+    if not confirm:
+        return json_result(
+            {
+                "ok": False,
+                "error": "Refusing database update without confirm=true.",
+                "step": "require_confirm",
+            }
+        )
+    try:
+        ib = resolve_ib(target)
+    except ValueError as exc:
+        return json_result({"ok": False, "error": str(exc)})
+
+    t = (target or "work").strip().lower()
+    if _is_work_target(t) and not (manage_session and force_close):
+        return json_result(
+            {
+                "ok": False,
+                "step": "require_manage_session",
+                "error": "WORK update_db_cfg requires manage_session=true and force_close=true.",
+                "stop": True,
+            }
+        )
+    if _is_work_target(t):
+        mark_db_update_required(ib, reason="update_db_cfg", task="")
+
+    root = Path(env("DUMP_TMP_ROOT", str(Path.cwd() / ".tmp"))) / "updatedb" / now_stamp()
+    root.mkdir(parents=True, exist_ok=True)
+
+    def _attempt(flag: str) -> dict:
+        slot = "dynamic-plus" if flag.endswith("+") else "dynamic-minus"
+        slot_dir = root / slot
+        slot_dir.mkdir(parents=True, exist_ok=True)
+        result = run_designer(
+            ["/UpdateDBCfg", flag],
+            work_dir=slot_dir,
+            target=target,
+            attach_storage=False,
+            timeout_sec=3600,
+        )
+        text = read_designer_log(result.log_path)
+        return {
+            "flag": flag,
+            "exitCode": result.exit_code,
+            "logPath": result.log_path,
+            "logTail": "\n".join(text.splitlines()[-40:]),
+            "designerBusy": result.designer_busy,
+            "databaseUpdated": log_has_db_update(text),
+            "_text": text,
+        }
+
+    def _do() -> dict:
+        first = _attempt("-Dynamic+")
+        attempts = [first]
+        chosen = first
+        if not first["databaseUpdated"] and not first["designerBusy"]:
+            second = _attempt("-Dynamic-")
+            attempts.append(second)
+            chosen = second
+        cleared = None
+        if chosen["databaseUpdated"]:
+            cleared = clear_db_update_required(ib, log_text=chosen["_text"])
+        public = []
+        for item in attempts:
+            public.append({key: value for key, value in item.items() if key != "_text"})
+        return {
+            "attempts": public,
+            "databaseUpdated": bool(chosen["databaseUpdated"]),
+            "cleared": cleared,
+            "designerBusy": bool(chosen["designerBusy"]),
+        }
+
+    session_meta = None
+    try:
+        if manage_session:
+            outcome, session_meta = with_managed_session(
+                ib,
+                _do,
+                force_close=force_close,
+                reopen=bool(reopen_designer),
+                attach_storage=False,
+            )
+        else:
+            outcome = _do()
+    except DesignerBusy as exc:
+        return json_result({**exc.payload, "session": session_meta})
+    except Exception as exc:  # noqa: BLE001
+        return json_result({"ok": False, "error": str(exc), "session": session_meta})
+
+    updated = bool(outcome and outcome.get("databaseUpdated"))
+    payload = {
+        "ok": updated,
+        "target": target,
+        "ib": ib,
+        "databaseUpdated": updated,
+        "attempts": (outcome or {}).get("attempts") or [],
+        "cleared": (outcome or {}).get("cleared"),
+        "session": session_meta,
+    }
+    if updated:
+        payload["message"] = (
+            "Обновление конфигурации базы данных успешно завершено. "
+            "Предприятие на WORK можно открывать."
+        )
+    elif outcome and outcome.get("designerBusy"):
+        payload["step"] = "work_designer_busy"
+        payload["error"] = "Конфигуратор занят. Повторить update_db_cfg, не открывать Предприятие."
+        payload["hint"] = "Wait for work_designer.lock; do not taskkill /IM 1cv8.exe."
+        payload["stop"] = True
+    else:
+        payload["step"] = "db_update_phrase_missing"
+        payload["error"] = (
+            "В журнале нет фразы «Обновление конфигурации базы данных успешно завершено». "
+            "Предприятие не открывать."
+        )
+        payload["stop"] = True
     return json_result(payload)
 
 

@@ -361,9 +361,15 @@ def start_ib_session(
     → «Ошибка аутентификации в хранилище»). Explicit attach only for headless
     /F batch (like_starter=False).
     """
+    mode_arg = "DESIGNER" if mode == "designer" else "ENTERPRISE"
+    if mode_arg == "ENTERPRISE":
+        from onec_mcp_shared.db_update import enterprise_start_block
+
+        blocked = enterprise_start_block(ib_path)
+        if blocked:
+            return blocked
     onec_bin = require_env("ONEC_BIN")
     user, password = auth_for_ib_path(ib_path)
-    mode_arg = "DESIGNER" if mode == "designer" else "ENTERPRISE"
     ib_name = ib_name_for_path(ib_path) if like_starter else None
     argv = [onec_bin, mode_arg]
     launch = "F"
@@ -542,6 +548,22 @@ def _with_managed_session_body(
                 )
             )
         meta["started"] = started
+        if any(item.get("refused") for item in started):
+            meta["enterpriseRefused"] = True
+            meta["enterpriseRefuseStep"] = "refuse_enterprise_before_db_update"
+        if started and all(item.get("refused") for item in started):
+            meta["enterpriseRefused"] = True
+            meta["enterpriseRefuseStep"] = "refuse_enterprise_before_db_update"
+            meta["reopenReady"] = {
+                "ok": True,
+                "skipped": "enterprise refused until database update",
+            }
+            meta["note"] = (
+                "Предприятие на WORK не открыто: сначала обновление базы данных."
+            )
+            if error is not None:
+                raise error
+            return result, meta
         # Hold mutex peers via reopen lease until Designer is observable
         # (Popen returns before IB exclusive lock — «Ожидание запуска» race).
         wait_ready_sec = 90.0

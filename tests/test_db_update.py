@@ -1,0 +1,109 @@
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "packages" / "shared"))
+
+from onec_mcp_shared.db_update import (
+    DB_UPDATE_PHRASE,
+    clear_db_update_required,
+    config_saved_without_db_update,
+    db_update_pending,
+    log_has_db_update,
+    mark_db_update_required,
+    read_designer_log,
+)
+
+
+def test_phrase_is_not_config_accept_only():
+    config_only = "Обновление конфигурации успешно завершено"
+    assert not log_has_db_update(config_only)
+    assert config_saved_without_db_update(config_only)
+    assert log_has_db_update(DB_UPDATE_PHRASE)
+    assert not config_saved_without_db_update(DB_UPDATE_PHRASE)
+    assert not log_has_db_update("")
+    assert not log_has_db_update("\ufeff")
+
+
+def test_marker_blocks_until_phrase(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("DUMP_TMP_ROOT", str(tmp_path))
+    ib = tmp_path / "InfoBase3"
+    ib.mkdir()
+    assert db_update_pending(ib) is None
+    mark_db_update_required(ib, reason="load_objects", task="6647")
+    pending = db_update_pending(ib)
+    assert pending is not None
+    assert pending["task"] == "6647"
+    refused = clear_db_update_required(ib, log_text="Обновление конфигурации успешно завершено")
+    assert refused["cleared"] is False
+    assert db_update_pending(ib) is not None
+    cleared = clear_db_update_required(ib, log_text=DB_UPDATE_PHRASE)
+    assert cleared["cleared"] is True
+    assert db_update_pending(ib) is None
+
+
+def test_read_utf16_log(tmp_path: Path):
+    log = tmp_path / "designer.out"
+    log.write_bytes(DB_UPDATE_PHRASE.encode("utf-16"))
+    assert log_has_db_update(read_designer_log(log))
+
+
+def test_enterprise_refused_while_marker_set(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from onec_mcp_shared import session as sess
+
+    ib = tmp_path / "InfoBase3"
+    ib.mkdir()
+    monkeypatch.setenv("DUMP_TMP_ROOT", str(tmp_path))
+    monkeypatch.setenv("ONEC_IB_WORK", str(ib))
+    mark_db_update_required(ib, reason="load_objects", task="6647")
+    popped: list[list[str]] = []
+    monkeypatch.setattr(sess.subprocess, "Popen", lambda argv, **_k: popped.append(argv))
+    blocked = sess.start_ib_session(ib, mode="enterprise")
+    assert blocked["refused"] is True
+    assert blocked["step"] == "refuse_enterprise_before_db_update"
+    assert popped == []
+    clear_db_update_required(ib, log_text=DB_UPDATE_PHRASE)
+    monkeypatch.setenv("ONEC_BIN", str(tmp_path / "1cv8.exe"))
+    monkeypatch.setattr(sess, "auth_for_ib_path", lambda _ib: ("user", ""))
+    monkeypatch.setattr(sess, "ib_name_for_path", lambda _ib: None)
+
+    class _Proc:
+        pid = 5
+
+    monkeypatch.setattr(sess.subprocess, "Popen", lambda argv, **_k: popped.append(argv) or _Proc())
+    started = sess.start_ib_session(ib, mode="enterprise", like_starter=False)
+    assert started["pid"] == 5
+    assert popped and popped[-1][1] == "ENTERPRISE"
+
+
+def test_reopen_does_not_wait_when_enterprise_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from onec_mcp_shared import session as sess
+
+    ib = tmp_path / "InfoBase3"
+    ib.mkdir()
+    monkeypatch.setenv("DUMP_TMP_ROOT", str(tmp_path))
+    monkeypatch.setenv("ONEC_IB_WORK", str(ib))
+    mark_db_update_required(ib, reason="load_objects", task="6647")
+    monkeypatch.setattr(
+        sess,
+        "find_ib_processes",
+        lambda _ib: [sess.IbProcess(pid=1, kind="enterprise", cmdline="x")],
+    )
+    monkeypatch.setattr(sess, "close_ib_sessions", lambda _ib, force=False: [{"pid": 1}])
+    monkeypatch.setattr(sess, "_wait_designer_ready", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("wait")))
+    _result, meta = sess._with_managed_session_body(
+        ib,
+        lambda: "ok",
+        force_close=True,
+        reopen=True,
+        restart_even_on_fail=False,
+        attach_storage=False,
+        meta={"ib": str(ib), "reopen": True},
+    )
+    assert meta["enterpriseRefused"] is True
+    assert meta["started"][0]["refused"] is True
+    assert meta["reopenReady"]["skipped"]

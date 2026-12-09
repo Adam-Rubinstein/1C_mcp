@@ -13,6 +13,7 @@ sys.path.insert(0, str(_ROOT / "shared"))
 
 from onec_mcp_shared import (  # noqa: E402
     env,
+    is_work_target,
     json_result,
     load_env_files,
     normalize_object_name,
@@ -46,6 +47,11 @@ from onec_mcp_shared.work_integrity import (  # noqa: E402
     write_lock_receipt as write_integrity_lock_receipt,
 )
 from onec_mcp_shared.server_run import make_mcp, run_mcp  # noqa: E402
+from onec_mcp_shared.db_update import (  # noqa: E402
+    config_saved_without_db_update,
+    mark_db_update_required,
+    read_designer_log,
+)
 from onec_mcp_shared.session import with_managed_session  # noqa: E402
 
 load_env_files(Path(__file__).with_name(".env"), Path.cwd() / ".env", Path(_ROOT).parent / ".env")
@@ -118,6 +124,7 @@ def _run_storage_op(
     reopen_designer: bool | None,
     work: Path,
     extension_storage: bool = False,
+    mark_db_stale: bool = False,
 ) -> dict:
     try:
         require_storage_path()
@@ -132,7 +139,7 @@ def _run_storage_op(
         reopen_designer = False
 
     def _do():
-        return run_designer(
+        result = run_designer(
             designer_args,
             work_dir=work,
             objects=objects,
@@ -140,6 +147,18 @@ def _run_storage_op(
             attach_storage=True,
             extension_storage=extension_storage,
         )
+        if (
+            mark_db_stale
+            and is_work_target(target)
+            and result.exit_code == 0
+            and not result.storage_error
+            and not result.storage_offline
+            and not result.storage_access_error
+        ):
+            text = read_designer_log(result.log_path)
+            if config_saved_without_db_update(text):
+                mark_db_update_required(ib, reason="storage", task="")
+        return result
 
     session_meta = None
     try:
@@ -427,6 +446,7 @@ def storage_get(
         reopen_designer=reopen_designer,
         work=work,
         extension_storage=bool(ext_name),
+        mark_db_stale=True,
     )
     return _finish_storage(
         payload,
@@ -533,6 +553,7 @@ def storage_lock(
         reopen_designer=reopen_designer,
         work=work,
         extension_storage=bool(ext_name),
+        mark_db_stale=True,
     )
     return _finish_storage(
         payload,
