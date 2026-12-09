@@ -24,7 +24,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from . import normalize_object_name, object_to_list_entry
+from . import normalize_object_name, object_to_list_entry, parent_configuration_blob
 from .work_gates import _gates_root, staging_secret
 
 JsonObject = dict[str, Any]
@@ -180,7 +180,10 @@ def collect_object_files(root: str | Path, objects: Iterable[str]) -> list[str]:
                 if not file_path.is_file():
                     continue
                 _checked_file(root_path, file_path)
-                result.add(file_path.relative_to(root_path).as_posix())
+                relative = file_path.relative_to(root_path).as_posix()
+                if parent_configuration_blob(relative):
+                    continue
+                result.add(relative)
 
     return sorted(result)
 

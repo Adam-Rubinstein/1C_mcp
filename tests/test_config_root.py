@@ -143,9 +143,13 @@ def test_copy_configuration_ext(tmp_path: Path):
     staging.mkdir()
     _write_required_ext(dump)
     (dump / "Ext" / "extra.xml").write_text("<e/>", encoding="utf-8")
+    parent = dump / "Ext" / "ParentConfigurations" / "УправлениеПредприятием.cf"
+    parent.parent.mkdir(parents=True)
+    parent.write_bytes(b"parent-cf")
     copied = cr.copy_configuration_ext(dump, staging)
     assert "Ext/HomePageWorkArea.xml" in copied
     assert (staging / "Ext" / "extra.xml").is_file()
+    assert not (staging / "Ext" / "ParentConfigurations").exists()
     bad = tmp_path / "bad"
     bad.mkdir()
     with pytest.raises(FileNotFoundError):

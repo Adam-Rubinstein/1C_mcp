@@ -14,6 +14,7 @@ sys.path.insert(0, str(_ROOT / "shared"))
 from onec_mcp_shared import (  # noqa: E402
     env,
     is_work_target,
+    discard_parent_configuration_blobs,
     json_result,
     load_env_files,
     normalize_object_name,
@@ -1129,13 +1130,24 @@ def storage_dump_version(
         payload["ok"] = False
         payload["error"] = "Designer reported success but the exported configuration file is missing."
 
+    def _release_export() -> None:
+        if keep_configuration:
+            payload["configurationKept"] = out.is_file()
+            payload["configurationExists"] = out.is_file()
+            return
+        out.unlink(missing_ok=True)
+        payload["configurationExists"] = False
+        payload["configurationKept"] = False
+
     canon = _canon(objects)
     if not payload.get("ok") or not canon:
+        _release_export()
         return json_result(payload)
     if ext_name:
         payload["ok"] = False
         payload["error"] = "Object extraction from historical CFE requires a matching main configuration and is not supported yet."
         payload["stop"] = True
+        _release_export()
         return json_result(payload)
 
     extracted = Path(extract_dir) if extract_dir else work / f"objects-v{version}"
@@ -1145,6 +1157,7 @@ def storage_dump_version(
         payload["ok"] = False
         payload["error"] = f"extract_dir must be under {tmp_root}."
         payload["stop"] = True
+        _release_export()
         return json_result(payload)
     extracted.mkdir(parents=True, exist_ok=True)
 
@@ -1152,6 +1165,7 @@ def storage_dump_version(
     if not Path(onec_bin).is_file():
         payload["ok"] = False
         payload["error"] = f"ONEC_BIN not found: {onec_bin}"
+        _release_export()
         return json_result(payload)
 
     ib_dir = work / f"extract-ib-v{version}"
@@ -1197,50 +1211,46 @@ def storage_dump_version(
         create_text = "\n".join((create_text, empty_text, load_text))
         create_code = empty_code or load_code
 
-    payload["extractCreateLogTail"] = "\n".join(create_text.splitlines()[-40:])
-    if create_code != 0:
-        payload["ok"] = False
-        payload["error"] = "Failed to create a temporary infobase from the historical configuration."
+    try:
+        payload["extractCreateLogTail"] = "\n".join(create_text.splitlines()[-40:])
+        if create_code != 0:
+            payload["ok"] = False
+            payload["error"] = "Failed to create a temporary infobase from the historical configuration."
+        else:
+            list_file = work / "extract-objects.txt"
+            write_list_file(canon, list_file)
+            dump_log = work / "extract-dump.out"
+            dump_args = [
+                onec_bin,
+                "DESIGNER",
+                "/F",
+                str(ib_dir),
+                "/DisableStartupDialogs",
+                "/Out",
+                str(dump_log),
+                "/DumpConfigToFiles",
+                str(extracted),
+                "-listFile",
+                str(list_file),
+                "-Format",
+                "Hierarchical",
+            ]
+            dump_code, dump_text = _run_local_onec(dump_args, dump_log)
+            discard_parent_configuration_blobs(extracted)
+            payload["extractLogTail"] = "\n".join(dump_text.splitlines()[-40:])
+            payload["extractDir"] = str(extracted)
+            payload["extractedPaths"] = sorted(
+                str(path.relative_to(extracted)).replace("\\", "/")
+                for path in extracted.rglob("*")
+                if path.is_file()
+            )
+            payload["objects"] = canon
+            if dump_code != 0 or not payload["extractedPaths"]:
+                payload["ok"] = False
+                payload["error"] = "Historical configuration exported, but object extraction failed."
+    finally:
         shutil.rmtree(ib_dir, ignore_errors=True)
-        return json_result(payload)
-
-    list_file = work / "extract-objects.txt"
-    write_list_file(canon, list_file)
-    dump_log = work / "extract-dump.out"
-    dump_args = [
-        onec_bin,
-        "DESIGNER",
-        "/F",
-        str(ib_dir),
-        "/DisableStartupDialogs",
-        "/Out",
-        str(dump_log),
-        "/DumpConfigToFiles",
-        str(extracted),
-        "-listFile",
-        str(list_file),
-        "-Format",
-        "Hierarchical",
-    ]
-    dump_code, dump_text = _run_local_onec(dump_args, dump_log)
-    payload["extractLogTail"] = "\n".join(dump_text.splitlines()[-40:])
-    payload["extractDir"] = str(extracted)
-    payload["extractedPaths"] = sorted(
-        str(path.relative_to(extracted)).replace("\\", "/")
-        for path in extracted.rglob("*")
-        if path.is_file()
-    )
-    payload["objects"] = canon
-    if dump_code != 0 or not payload["extractedPaths"]:
-        payload["ok"] = False
-        payload["error"] = "Historical configuration exported, but object extraction failed."
-    shutil.rmtree(ib_dir, ignore_errors=True)
-    if not keep_configuration and payload.get("ok"):
-        out.unlink(missing_ok=True)
-        payload["configurationExists"] = False
-        payload["configurationKept"] = False
-    else:
-        payload["configurationKept"] = out.is_file()
+        _release_export()
     return json_result(payload)
 
 

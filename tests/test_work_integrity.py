@@ -100,6 +100,23 @@ def test_other_parent_types_exclude_forms(
     ]
 
 
+def test_configuration_snapshot_skips_parent_configuration_blob(tmp_path: Path) -> None:
+    root = tmp_path / "snapshot"
+    _write(root / "Configuration.xml", "<Configuration/>")
+    _write(root / "Ext" / "HomePageWorkArea.xml", "<home/>")
+    _write(root / "Ext" / "ParentConfigurations" / "УправлениеПредприятием.cf", "cf")
+
+    files = wi.collect_object_files(root, ["Configuration"])
+    assert files == [
+        "Configuration.xml",
+        "Ext/HomePageWorkArea.xml",
+    ]
+    baseline = tmp_path / "baseline"
+    wi.copy_object_files(root, ["Configuration"], baseline)
+    assert not (baseline / "Ext" / "ParentConfigurations").exists()
+    assert (baseline / "Ext" / "HomePageWorkArea.xml").is_file()
+
+
 def test_hash_and_immutable_baseline_copy(tmp_path: Path) -> None:
     source = tmp_path / "source"
     baseline = tmp_path / "baseline"

@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from dotenv import load_dotenv
@@ -324,6 +324,54 @@ def build_ib_args(target: str = "dev", *, prefer_ib_name: bool = False) -> list[
     return args
 
 
+def parent_configuration_blob(relative: str) -> bool:
+    """True for Ext/ParentConfigurations/*.cf written by an extension dump.
+
+    That file is the whole parent configuration, not project source.
+    """
+    rel = relative.replace("\\", "/")
+    return "ParentConfigurations" in PurePosixPath(rel).parts and rel.lower().endswith(".cf")
+
+
+def _dump_config_output_dir(args: list[str]) -> Path | None:
+    try:
+        index = args.index("/DumpConfigToFiles")
+    except ValueError:
+        return None
+    if index + 1 >= len(args):
+        return None
+    value = args[index + 1]
+    if not value or value.startswith("-") or value.startswith("/"):
+        return None
+    return Path(value)
+
+
+def discard_parent_configuration_blobs(root: Path) -> list[str]:
+    """Delete extension parent-configuration binaries under a dump directory."""
+    removed: list[str] = []
+    if not root.is_dir():
+        return removed
+    blobs = [
+        path
+        for path in root.rglob("*")
+        if path.is_file() and parent_configuration_blob(path.relative_to(root).as_posix())
+    ]
+    parents = [path.parent for path in blobs]
+    for path in blobs:
+        rel = path.relative_to(root).as_posix()
+        try:
+            path.unlink()
+        except OSError:
+            continue
+        removed.append(rel)
+    for directory in sorted(set(parents), key=lambda item: len(item.parts), reverse=True):
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
+    return removed
+
+
 def run_designer(
     dump_or_load_args: list[str],
     *,
@@ -378,63 +426,68 @@ def run_designer(
         str(log_path),
         *dump_or_load_args,
     ]
+    dump_output = _dump_config_output_dir(dump_or_load_args)
     try:
-        with designer_mutex(target, tool="run_designer"):
-            proc = subprocess.run(
-                argv,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout_sec,
+        try:
+            with designer_mutex(target, tool="run_designer"):
+                proc = subprocess.run(
+                    argv,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=timeout_sec,
+                )
+        except DesignerBusy as exc:
+            payload = exc.payload
+            return DesignerResult(
+                exit_code=1,
+                log_path=str(log_path),
+                log_tail=str(payload.get("error") or ""),
+                command=redact_cmd(argv),
+                designer_busy=True,
             )
-    except DesignerBusy as exc:
-        payload = exc.payload
-        return DesignerResult(
-            exit_code=1,
-            log_path=str(log_path),
-            log_tail=str(payload.get("error") or ""),
-            command=redact_cmd(argv),
-            designer_busy=True,
-        )
-    log_text = ""
-    if log_path.is_file():
-        log_text = log_path.read_text(encoding="utf-8", errors="replace")
-    if proc.stdout:
-        log_text += "\n" + proc.stdout
-    if proc.stderr:
-        log_text += "\n" + proc.stderr
-    tail = "\n".join(log_text.splitlines()[-80:])
-    objs = objects or []
-    storage_error, to_capture = parse_storage_errors(log_text, objs)
-    get_needed, to_get = parse_storage_get_required(log_text, objs)
-    offline = is_storage_offline(log_text)
-    access_err = is_storage_access_error(log_text)
-    if get_needed or access_err:
-        storage_error = True
-        if get_needed and not to_capture:
-            to_capture = []
-    exit_code = proc.returncode
-    if (storage_error or offline or access_err or get_needed) and exit_code == 0:
-        exit_code = 1
-    ib = None
-    try:
-        ib = resolve_ib(target)
-    except Exception:
+        log_text = ""
+        if log_path.is_file():
+            log_text = log_path.read_text(encoding="utf-8", errors="replace")
+        if proc.stdout:
+            log_text += "\n" + proc.stdout
+        if proc.stderr:
+            log_text += "\n" + proc.stderr
+        tail = "\n".join(log_text.splitlines()[-80:])
+        objs = objects or []
+        storage_error, to_capture = parse_storage_errors(log_text, objs)
+        get_needed, to_get = parse_storage_get_required(log_text, objs)
+        offline = is_storage_offline(log_text)
+        access_err = is_storage_access_error(log_text)
+        if get_needed or access_err:
+            storage_error = True
+            if get_needed and not to_capture:
+                to_capture = []
+        exit_code = proc.returncode
+        if (storage_error or offline or access_err or get_needed) and exit_code == 0:
+            exit_code = 1
         ib = None
-    busy = designer_busy_payload(log_text=log_text, exit_code=exit_code, ib=ib)
-    return DesignerResult(
-        exit_code=exit_code,
-        log_path=str(log_path),
-        log_tail=tail,
-        command=redact_cmd(argv),
-        objects_to_capture=to_capture,
-        objects_to_get=to_get,
-        storage_error=storage_error or get_needed or access_err,
-        storage_offline=offline,
-        storage_access_error=access_err,
-        designer_busy=bool(busy),
-    )
+        try:
+            ib = resolve_ib(target)
+        except Exception:
+            ib = None
+        busy = designer_busy_payload(log_text=log_text, exit_code=exit_code, ib=ib)
+        return DesignerResult(
+            exit_code=exit_code,
+            log_path=str(log_path),
+            log_tail=tail,
+            command=redact_cmd(argv),
+            objects_to_capture=to_capture,
+            objects_to_get=to_get,
+            storage_error=storage_error or get_needed or access_err,
+            storage_offline=offline,
+            storage_access_error=access_err,
+            designer_busy=bool(busy),
+        )
+    finally:
+        if dump_output is not None:
+            discard_parent_configuration_blobs(dump_output)
 
 
 TYPE_TO_FOLDER = {
@@ -554,6 +607,8 @@ def merge_copy(src_dir: Path, dest_dir: Path) -> dict[str, Any]:
         if not src.is_file():
             continue
         rel = src.relative_to(src_dir)
+        if parent_configuration_blob(rel.as_posix()):
+            continue
         dst = dest_dir / rel
         if dst.exists():
             overwrite.append(str(rel).replace("\\", "/"))

@@ -315,7 +315,13 @@ def copy_configuration_ext(source_dump: Path, staging: Path) -> list[str]:
     dst_ext = Path(staging) / "Ext"
     if dst_ext.exists():
         shutil.rmtree(dst_ext)
-    shutil.copytree(src_ext, dst_ext)
+
+    def _skip_parent_configuration(_directory: str, names: list[str]) -> set[str]:
+        if "ParentConfigurations" in names:
+            return {"ParentConfigurations"}
+        return set()
+
+    shutil.copytree(src_ext, dst_ext, ignore=_skip_parent_configuration)
     copied: list[str] = []
     for p in dst_ext.rglob("*"):
         if p.is_file():

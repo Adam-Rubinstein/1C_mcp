@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "packages" / "shared"))
 
 from onec_mcp_shared import (  # noqa: E402
+    discard_parent_configuration_blobs,
     merge_copy,
     normalize_object_name,
     object_to_list_entry,
@@ -167,9 +168,26 @@ def test_merge_copy(tmp_path: Path):
     (src / "Documents" / "A.xml").write_text("<x/>", encoding="utf-8")
     (dst / "Documents").mkdir(parents=True)
     (dst / "Documents" / "A.xml").write_text("<old/>", encoding="utf-8")
+    blob = src / "Ext" / "ParentConfigurations" / "УправлениеПредприятием.cf"
+    blob.parent.mkdir(parents=True)
+    blob.write_bytes(b"parent-cf")
     report = merge_copy(src, dst)
     assert "Documents/A.xml" in report["overwrite"]
     assert (dst / "Documents" / "A.xml").read_text(encoding="utf-8") == "<x/>"
+    assert not (dst / "Ext" / "ParentConfigurations").exists()
+
+
+def test_discard_parent_configuration_blobs(tmp_path: Path):
+    root = tmp_path / "dump"
+    blob = root / "Ext" / "ParentConfigurations" / "УправлениеПредприятием.cf"
+    blob.parent.mkdir(parents=True)
+    blob.write_bytes(b"parent-cf")
+    (root / "Ext" / "HomePageWorkArea.xml").write_text("<home/>", encoding="utf-8")
+    removed = discard_parent_configuration_blobs(root)
+    assert removed == ["Ext/ParentConfigurations/УправлениеПредприятием.cf"]
+    assert not blob.exists()
+    assert not (root / "Ext" / "ParentConfigurations").exists()
+    assert (root / "Ext" / "HomePageWorkArea.xml").is_file()
 
 
 def test_cmdline_matches_ib_exact_name(monkeypatch: pytest.MonkeyPatch):
@@ -847,7 +865,37 @@ def test_storage_dump_version_builds_exact_version_export(
     assert payload["ok"] is True
     assert payload["version"] == 1193
     assert payload["configurationExists"] is True
+    assert out.is_file()
     assert calls == [["/ConfigurationRepositoryDumpCfg", str(out), "-v", "1193"]]
+
+
+def test_storage_dump_version_drops_cf_when_keep_is_false(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import importlib.util
+
+    monkeypatch.setenv("DUMP_TMP_ROOT", str(tmp_path / "storage"))
+    spec = importlib.util.spec_from_file_location(
+        "storage_server_drop_cf_test", ROOT / "packages" / "mcp-1c-storage" / "server.py"
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    def fake_run(args, **_kwargs):
+        exported = Path(args[1])
+        exported.parent.mkdir(parents=True, exist_ok=True)
+        exported.write_bytes(b"historical-cf")
+        return {"ok": True}
+
+    monkeypatch.setattr(module, "_run_storage_op", fake_run)
+    out = tmp_path / "history" / "v1193.cf"
+    payload = json.loads(module.storage_dump_version(version=1193, output_path=str(out)))
+
+    assert payload["ok"] is True
+    assert payload["configurationExists"] is False
+    assert payload["configurationKept"] is False
+    assert not out.is_file()
 
 
 def test_storage_dump_version_extracts_with_valid_file_connection(
