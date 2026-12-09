@@ -25,6 +25,15 @@ def test_phrase_is_not_config_accept_only():
     assert not config_saved_without_db_update(DB_UPDATE_PHRASE)
     assert not log_has_db_update("")
     assert not log_has_db_update("\ufeff")
+    structure = (
+        "Обработка структуры базы данных...\n"
+        "Принятие изменений...\n"
+        "Обновление конфигурации успешно завершено\n"
+    )
+    assert log_has_db_update(structure)
+    assert not config_saved_without_db_update(structure)
+    storage = "Обновление конфигурации из хранилища успешно завершено"
+    assert not log_has_db_update(storage)
 
 
 def _use_gates(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

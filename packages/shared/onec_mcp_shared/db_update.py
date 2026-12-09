@@ -36,7 +36,16 @@ def read_designer_log(path: str | Path) -> str:
 
 
 def log_has_db_update(log_text: str) -> bool:
-    return DB_UPDATE_PHRASE in (log_text or "")
+    text = log_text or ""
+    if DB_UPDATE_PHRASE in text:
+        return True
+    # 8.3.27.1719 ends a real database update with the shorter sentence,
+    # after structure processing. That sentence alone is a config accept.
+    return (
+        "Обработка структуры базы данных" in text
+        and "Принятие изменений" in text
+        and "Обновление конфигурации успешно завершено" in text
+    )
 
 
 def config_saved_without_db_update(log_text: str) -> bool:
