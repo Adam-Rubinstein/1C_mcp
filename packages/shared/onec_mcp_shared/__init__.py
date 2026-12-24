@@ -486,7 +486,7 @@ def run_designer(
             designer_busy=bool(busy),
         )
     finally:
-        if dump_output is not None:
+        if dump_output is not None and extension_storage:
             discard_parent_configuration_blobs(dump_output)
 
 

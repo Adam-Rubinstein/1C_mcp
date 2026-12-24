@@ -149,7 +149,7 @@ def test_copy_configuration_ext(tmp_path: Path):
     copied = cr.copy_configuration_ext(dump, staging)
     assert "Ext/HomePageWorkArea.xml" in copied
     assert (staging / "Ext" / "extra.xml").is_file()
-    assert not (staging / "Ext" / "ParentConfigurations").exists()
+    assert (staging / "Ext" / "ParentConfigurations" / "УправлениеПредприятием.cf").is_file()
     bad = tmp_path / "bad"
     bad.mkdir()
     with pytest.raises(FileNotFoundError):

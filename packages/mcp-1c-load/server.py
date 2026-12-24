@@ -1056,6 +1056,13 @@ def load_objects(
                 canon,
                 frozen_source,
             )
+            if "Configuration" in canon:
+                src_parent = src / "Ext" / "ParentConfigurations"
+                if src_parent.is_dir():
+                    dst_parent = frozen_source / "Ext" / "ParentConfigurations"
+                    if dst_parent.exists():
+                        shutil.rmtree(dst_parent)
+                    shutil.copytree(src_parent, dst_parent)
         except (IntegrityError, OSError) as exc:
             return json_result(
                 {
