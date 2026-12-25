@@ -23,6 +23,8 @@ from onec_mcp_shared import (  # noqa: E402
 from onec_mcp_shared.server_run import make_mcp, run_mcp  # noqa: E402
 from onec_mcp_shared.db_update import (  # noqa: E402
     clear_db_update_required,
+    db_already_updated_after_pending,
+    db_update_pending,
     log_has_db_update,
     mark_db_update_required,
     read_designer_log,
@@ -1316,13 +1318,21 @@ def update_db_cfg(
             timeout_sec=3600,
         )
         text = read_designer_log(result.log_path)
+        pending = db_update_pending(ib)
+        phrase_ok = log_has_db_update(text)
+        noop_ok = (not phrase_ok) and db_already_updated_after_pending(
+            ib,
+            pending,
+            exit_code=result.exit_code,
+        )
         return {
             "flag": flag,
             "exitCode": result.exit_code,
             "logPath": result.log_path,
             "logTail": "\n".join(text.splitlines()[-40:]),
             "designerBusy": result.designer_busy,
-            "databaseUpdated": log_has_db_update(text),
+            "databaseUpdated": phrase_ok or noop_ok,
+            "noopAlreadyCurrent": noop_ok,
             "_text": text,
         }
 
@@ -1336,7 +1346,11 @@ def update_db_cfg(
             chosen = second
         cleared = None
         if chosen["databaseUpdated"]:
-            cleared = clear_db_update_required(ib, log_text=chosen["_text"])
+            cleared = clear_db_update_required(
+                ib,
+                log_text=chosen["_text"],
+                confirmed=bool(chosen.get("noopAlreadyCurrent")),
+            )
         public = []
         for item in attempts:
             public.append({key: value for key, value in item.items() if key != "_text"})

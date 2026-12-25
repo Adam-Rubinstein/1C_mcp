@@ -10,7 +10,9 @@ from onec_mcp_shared.db_update import (
     DB_UPDATE_PHRASE,
     clear_db_update_required,
     config_saved_without_db_update,
+    db_already_updated_after_pending,
     db_update_pending,
+    last_db_config_update_at,
     log_has_db_update,
     mark_db_update_required,
     read_designer_log,
@@ -120,3 +122,48 @@ def test_reopen_does_not_wait_when_enterprise_refused(
     assert meta["enterpriseRefused"] is True
     assert meta["started"][0]["refused"] is True
     assert meta["reopenReady"]["skipped"]
+
+
+def _write_ib_log(ib: Path, event_id: int, stamp: str) -> None:
+    log_dir = ib / "1Cv8Log"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    (log_dir / "1Cv8.lgf").write_text(
+        '{4,"_$InfoBase$_.DBConfigUpdate",' + str(event_id) + "}\n",
+        encoding="utf-8",
+    )
+    (log_dir / "20261221000000.lgp").write_text(
+        "{" + stamp + ",N,\n{0,0},2,1,1,1," + str(event_id) + ',I,"",0,\n',
+        encoding="utf-8",
+    )
+
+
+def test_mark_keeps_since_across_update_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _use_gates(monkeypatch, tmp_path)
+    ib = tmp_path / "InfoBase3"
+    ib.mkdir()
+    first = mark_db_update_required(ib, reason="load_objects", task="6896")
+    second = mark_db_update_required(ib, reason="update_db_cfg", task="")
+    assert second["since"] == first["since"]
+    assert second["task"] == "6896"
+
+
+def test_empty_log_noop_requires_registration_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _use_gates(monkeypatch, tmp_path)
+    ib = tmp_path / "InfoBase3"
+    ib.mkdir()
+    pending = mark_db_update_required(ib, reason="load_objects", task="6896")
+    pending["since"] = "2026-12-25T11:05:00"
+    pending["at"] = "2026-12-25T11:05:00"
+    assert last_db_config_update_at(ib) is None
+    assert not db_already_updated_after_pending(ib, pending, exit_code=0)
+    _write_ib_log(ib, 9, "20261225110400")
+    assert not db_already_updated_after_pending(ib, pending, exit_code=0)
+    _write_ib_log(ib, 9, "20261225111032")
+    assert db_already_updated_after_pending(ib, pending, exit_code=0)
+    assert not db_already_updated_after_pending(ib, pending, exit_code=1)
+    cleared = clear_db_update_required(ib, confirmed=True)
+    assert cleared["cleared"] is True

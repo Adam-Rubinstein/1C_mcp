@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime
+import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -98,20 +99,155 @@ def mark_db_update_required(
 ) -> dict[str, Any]:
     key = _ib_key(ib_path)
     data = _read_markers()
+    now = datetime.now().isoformat(timespec="seconds")
+    previous = data.get(key) if isinstance(data.get(key), dict) else None
+    since = now
+    if previous and previous.get("required"):
+        since = str(previous.get("since") or previous.get("at") or now)
     item = {
         "ib": str(ib_path),
         "required": True,
         "reason": reason,
-        "task": task,
-        "at": datetime.now().isoformat(timespec="seconds"),
+        "task": task or (str(previous.get("task") or "") if previous else ""),
+        "at": now,
+        "since": since,
     }
     data[key] = item
     _write_markers(data)
     return item
 
 
-def clear_db_update_required(ib_path: str | Path, *, log_text: str) -> dict[str, Any]:
-    if not log_has_db_update(log_text):
+_EVENT_LINE = re.compile(
+    r"\{(\d{14}),N,\s*\{[^}]+\},(?:\d+,){4}(\d+),I,",
+    re.MULTILINE,
+)
+_LOAD_DIR = re.compile(r"^\d{8}T\d{6}Z$")
+
+
+def _read_text_guess(path: Path) -> str:
+    raw = path.read_bytes()
+    if raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff"):
+        return raw.decode("utf-16", errors="replace")
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw.decode("utf-8-sig", errors="replace")
+    for encoding in ("utf-8", "cp1251"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def db_config_update_event_id(ib_path: str | Path) -> str | None:
+    lgf = Path(ib_path) / "1Cv8Log" / "1Cv8.lgf"
+    if not lgf.is_file():
+        return None
+    text = _read_text_guess(lgf)
+    match = re.search(r'_\$InfoBase\$_\.DBConfigUpdate",(\d+)', text)
+    return match.group(1) if match else None
+
+
+def last_db_config_update_at(ib_path: str | Path) -> datetime | None:
+    """Latest `_$InfoBase$_.DBConfigUpdate` timestamp from the IB registration log."""
+    event_id = db_config_update_event_id(ib_path)
+    if not event_id:
+        return None
+    log_dir = Path(ib_path) / "1Cv8Log"
+    if not log_dir.is_dir():
+        return None
+    latest: datetime | None = None
+    for log_file in sorted(log_dir.glob("*.lgp"), reverse=True):
+        try:
+            text = _read_text_guess(log_file)
+        except OSError:
+            continue
+        for stamp, found_id in _EVENT_LINE.findall(text):
+            if found_id != event_id:
+                continue
+            try:
+                when = datetime.strptime(stamp, "%Y%m%d%H%M%S")
+            except ValueError:
+                continue
+            if latest is None or when > latest:
+                latest = when
+        if latest is not None:
+            return latest
+    return latest
+
+
+def latest_verified_load_at() -> datetime | None:
+    """Local time of the newest WORK load that wrote post-load-snapshot."""
+    root = Path(env("DUMP_TMP_ROOT", "") or "")
+    if not root.is_dir():
+        return None
+    latest: datetime | None = None
+    for child in root.iterdir():
+        if not child.is_dir() or not _LOAD_DIR.match(child.name):
+            continue
+        if not (child / "post-load-snapshot").is_dir():
+            continue
+        try:
+            stamp = datetime.strptime(child.name, "%Y%m%dT%H%M%SZ").replace(
+                tzinfo=timezone.utc
+            )
+        except ValueError:
+            continue
+        local = stamp.astimezone().replace(tzinfo=None)
+        if latest is None or local > latest:
+            latest = local
+    return latest
+
+
+def pending_update_since(pending: dict[str, Any] | None) -> datetime | None:
+    if not pending:
+        return None
+    raw = str(pending.get("since") or "").strip()
+    if raw:
+        try:
+            return datetime.fromisoformat(raw)
+        except ValueError:
+            pass
+    if str(pending.get("reason") or "") == "update_db_cfg":
+        load_at = latest_verified_load_at()
+        if load_at is not None:
+            return load_at
+    raw_at = str(pending.get("at") or "").strip()
+    if not raw_at:
+        return None
+    try:
+        return datetime.fromisoformat(raw_at)
+    except ValueError:
+        return None
+
+
+def db_already_updated_after_pending(
+    ib_path: str | Path,
+    pending: dict[str, Any] | None,
+    *,
+    exit_code: int,
+) -> bool:
+    """True when UpdateDBCfg wrote no log because the DB already matches.
+
+    Empty designer.out alone is not success (6568). Require exit 0 and a
+    registration-log DBConfigUpdate at or after the load that set the mark.
+    """
+    if exit_code != 0 or not pending:
+        return False
+    last = last_db_config_update_at(ib_path)
+    since = pending_update_since(pending)
+    if last is None or since is None:
+        return False
+    # Designer and the marker can disagree by a couple of seconds.
+    return last + timedelta(seconds=2) >= since
+
+
+def clear_db_update_required(
+    ib_path: str | Path,
+    *,
+    log_text: str = "",
+    confirmed: bool = False,
+) -> dict[str, Any]:
+    if not confirmed and not log_has_db_update(log_text):
         return {
             "ok": False,
             "cleared": False,
