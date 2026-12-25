@@ -27,7 +27,8 @@ def main() -> int:
     if len(sys.argv) < 2 or sys.argv[1] not in PACKAGES:
         print("Usage: run_server.py <" + "|".join(PACKAGES) + ">", file=sys.stderr)
         return 2
-    path = PACKAGES[sys.argv[1]]
+    server = sys.argv[1]
+    path = PACKAGES[server]
     sys.path.insert(0, str(ROOT / "packages" / "shared"))
     # Prefer monorepo .env regardless of process cwd
     try:
@@ -36,7 +37,20 @@ def main() -> int:
         load_dotenv(ROOT / ".env", override=False)
     except Exception:
         pass
-    runpy.run_path(str(path), run_name="__main__")
+    from onec_mcp_shared.stdio_guard import log_line, note_duplicate
+
+    note_duplicate(server)
+    log_line(server, "wrapper start")
+    try:
+        runpy.run_path(str(path), run_name="__main__")
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else 1
+        log_line(server, f"wrapper exit code={code}")
+        raise
+    except Exception as exc:
+        log_line(server, f"wrapper crash {type(exc).__name__}: {exc}")
+        raise
+    log_line(server, "wrapper exit code=0")
     return 0
 
 

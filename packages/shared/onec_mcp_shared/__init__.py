@@ -447,6 +447,18 @@ def run_designer(
                 command=redact_cmd(argv),
                 designer_busy=True,
             )
+        except subprocess.TimeoutExpired:
+            tail = ""
+            if log_path.is_file():
+                tail = "\n".join(
+                    log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-80:]
+                )
+            return DesignerResult(
+                exit_code=1,
+                log_path=str(log_path),
+                log_tail=(tail + "\nDesigner timed out").strip(),
+                command=redact_cmd(argv),
+            )
         log_text = ""
         if log_path.is_file():
             log_text = log_path.read_text(encoding="utf-8", errors="replace")

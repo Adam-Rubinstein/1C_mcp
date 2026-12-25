@@ -33,7 +33,9 @@ def make_mcp(name: str) -> FastMCP:
 def run_mcp(mcp: FastMCP, *, default_port: int = 8760) -> None:
     mode = os.environ.get("MCP_TRANSPORT", "stdio").lower()
     if mode in ("stdio", "std"):
-        mcp.run(transport="stdio")
+        from onec_mcp_shared.stdio_guard import run_stdio_with_retry
+
+        run_stdio_with_retry(mcp.name, lambda: mcp.run(transport="stdio"))
         return
 
     host = os.environ.get("MCP_HOST", "0.0.0.0")
