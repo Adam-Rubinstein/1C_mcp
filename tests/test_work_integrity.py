@@ -115,6 +115,13 @@ def test_configuration_snapshot_skips_parent_configuration_blob(tmp_path: Path) 
     wi.copy_object_files(root, ["Configuration"], baseline)
     assert not (baseline / "Ext" / "ParentConfigurations").exists()
     assert (baseline / "Ext" / "HomePageWorkArea.xml").is_file()
+    stripped = wi.hashes_without_parent_configuration_blob(
+        {
+            "Configuration.xml": "aaa",
+            "Ext/ParentConfigurations/УправлениеПредприятием.cf": "bbb",
+        }
+    )
+    assert stripped == {"Configuration.xml": "aaa"}
 
 
 def test_hash_and_immutable_baseline_copy(tmp_path: Path) -> None:

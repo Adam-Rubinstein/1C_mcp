@@ -206,6 +206,23 @@ def hash_object_files(root: str | Path, objects: Iterable[str]) -> dict[str, str
     }
 
 
+def hashes_without_parent_configuration_blob(
+    hashes: Mapping[str, str] | None,
+) -> dict[str, str]:
+    """Drop Ext/ParentConfigurations/*.cf from a hash map.
+
+    Older dump receipts still record that blob. Current collectors skip it,
+    so baseline verification must ignore the key on both sides.
+    """
+    if not hashes:
+        return {}
+    return {
+        str(path).replace("\\", "/"): str(value)
+        for path, value in hashes.items()
+        if not parent_configuration_blob(str(path).replace("\\", "/"))
+    }
+
+
 def copy_object_files(
     root: str | Path,
     objects: Iterable[str],
@@ -1249,11 +1266,19 @@ def check_dump_receipt(
             "require_dump_receipt",
             f"Immutable baseline cannot be verified: {exc}",
         )
-    if actual_baseline_hashes != dump_receipt.get("baselineHashes"):
+    expected_baseline_hashes = hashes_without_parent_configuration_blob(
+        dump_receipt.get("baselineHashes")
+        if isinstance(dump_receipt.get("baselineHashes"), dict)
+        else None
+    )
+    actual_baseline_hashes = hashes_without_parent_configuration_blob(
+        actual_baseline_hashes
+    )
+    if actual_baseline_hashes != expected_baseline_hashes:
         return _error(
             "immutable_baseline_changed",
             "Immutable locked baseline hashes changed after dump.",
-            expectedHashes=dump_receipt.get("baselineHashes"),
+            expectedHashes=expected_baseline_hashes,
             actualHashes=actual_baseline_hashes,
         )
 
