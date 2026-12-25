@@ -175,6 +175,114 @@ def last_db_config_update_at(ib_path: str | Path) -> datetime | None:
     return latest
 
 
+_EXT_HASH = re.compile(r'\{"S","([0-9a-f]{40})"\}')
+
+
+def db_config_extension_update_event_id(ib_path: str | Path) -> str | None:
+    lgf = Path(ib_path) / "1Cv8Log" / "1Cv8.lgf"
+    if not lgf.is_file():
+        return None
+    text = _read_text_guess(lgf)
+    match = re.search(r'_\$InfoBase\$_\.DBConfigExtensionUpdate",(\d+)', text)
+    return match.group(1) if match else None
+
+
+def extension_hash_events(
+    ib_path: str | Path,
+    extension_name: str,
+) -> list[tuple[datetime, str]]:
+    """`(timestamp, hash)` of `DBConfigExtensionUpdate` for one extension."""
+    event_id = db_config_extension_update_event_id(ib_path)
+    name = (extension_name or "").strip()
+    if not event_id or not name:
+        return []
+    log_dir = Path(ib_path) / "1Cv8Log"
+    if not log_dir.is_dir():
+        return []
+    found: list[tuple[datetime, str]] = []
+    needle = '{"S","' + name + '"}'
+    for log_file in sorted(log_dir.glob("*.lgp")):
+        try:
+            text = _read_text_guess(log_file)
+        except OSError:
+            continue
+        for match in _EVENT_LINE.finditer(text):
+            stamp, found_id = match.group(1), match.group(2)
+            if found_id != event_id:
+                continue
+            chunk = text[match.start() : match.start() + 1200]
+            if needle not in chunk:
+                continue
+            hashed = _EXT_HASH.search(chunk)
+            if not hashed:
+                continue
+            try:
+                when = datetime.strptime(stamp, "%Y%m%d%H%M%S")
+            except ValueError:
+                continue
+            found.append((when, hashed.group(1)))
+    found.sort(key=lambda item: item[0])
+    return found
+
+
+def extension_db_updated_after_pending(
+    ib_path: str | Path,
+    pending: dict[str, Any] | None,
+    extension_name: str,
+    *,
+    exit_code: int,
+) -> bool:
+    """True when the extension database hash changed after the load.
+
+    8.3.27 writes only a BOM for `/UpdateDBCfg -Extension` of a BSL-only
+    change. Main-config `DBConfigUpdate` does not fire. Require exit 0 and a
+    new `DBConfigExtensionUpdate` hash at or after the load that set the mark.
+    """
+    if exit_code != 0 or not pending:
+        return False
+    since = pending_update_since(pending)
+    if since is None:
+        return False
+    events = extension_hash_events(ib_path, extension_name)
+    if not events:
+        return False
+    before = ""
+    after = ""
+    for when, hashed in events:
+        if when + timedelta(seconds=2) < since:
+            before = hashed
+        else:
+            after = hashed
+    return bool(after) and after != before
+
+
+def latest_load_receipt_extension() -> str | None:
+    """Extension name of the newest WORK load receipt, if that load was an extension."""
+    from .work_gates import _gates_root
+
+    root = _gates_root() / "work_integrity"
+    if not root.is_dir():
+        return None
+    newest: tuple[float, str] | None = None
+    for path in root.glob("load_work__*.json"):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        ext = data.get("extension")
+        if not isinstance(ext, str) or not ext.strip() or ext.strip() in {"__main", "false"}:
+            continue
+        try:
+            stamp = float(data.get("ts") or path.stat().st_mtime)
+        except (TypeError, ValueError, OSError):
+            continue
+        if newest is None or stamp > newest[0]:
+            newest = (stamp, ext.strip())
+    return newest[1] if newest else None
+
+
 def latest_verified_load_at() -> datetime | None:
     """Local time of the newest WORK load that wrote post-load-snapshot."""
     root = Path(env("DUMP_TMP_ROOT", "") or "")

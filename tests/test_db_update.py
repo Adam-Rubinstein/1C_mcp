@@ -12,6 +12,7 @@ from onec_mcp_shared.db_update import (
     config_saved_without_db_update,
     db_already_updated_after_pending,
     db_update_pending,
+    extension_db_updated_after_pending,
     last_db_config_update_at,
     log_has_db_update,
     mark_db_update_required,
@@ -167,3 +168,56 @@ def test_empty_log_noop_requires_registration_update(
     assert not db_already_updated_after_pending(ib, pending, exit_code=1)
     cleared = clear_db_update_required(ib, confirmed=True)
     assert cleared["cleared"] is True
+
+
+def _write_ext_log(ib: Path, stamp: str, hashed: str) -> None:
+    log_dir = ib / "1Cv8Log"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    (log_dir / "1Cv8.lgf").write_text(
+        '{4,"_$InfoBase$_.DBConfigExtensionUpdate",12}\n',
+        encoding="utf-8",
+    )
+    (log_dir / "20261221000000.lgp").write_text(
+        "{"
+        + stamp
+        + ",N,\n{0,0},2,1,1,1,12,I,\"\",0,\n"
+        + '{"P",\n{\n{"S","Эстет_Доработки"},\n{"S",""},\n{"S",""},\n'
+        + '{"S","79897a94-c23a-11ec-9c02-409f38fa3757"},\n{"S","'
+        + hashed
+        + '"}\n}\n},\n',
+        encoding="utf-8",
+    )
+
+
+def test_extension_hash_change_after_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _use_gates(monkeypatch, tmp_path)
+    ib = tmp_path / "InfoBase3"
+    ib.mkdir()
+    pending = mark_db_update_required(ib, reason="load_objects", task="6740")
+    pending["since"] = "2026-12-25T16:57:20"
+    pending["at"] = "2026-12-25T16:57:20"
+    old = "511c9b6b118ce8b6fa565dc91fe08bd2f75fecdf"
+    new = "557b6756a17fa0a045d41079705a42e0160a8c2b"
+    _write_ext_log(ib, "20261225131524", old)
+    assert not extension_db_updated_after_pending(
+        ib, pending, "Эстет_Доработки", exit_code=0
+    )
+    log_dir = ib / "1Cv8Log"
+    previous = (log_dir / "20261221000000.lgp").read_text(encoding="utf-8")
+    (log_dir / "20261221000000.lgp").write_text(
+        previous
+        + "{20261225170249,N,\n{0,0},2,1,1,1,12,I,\"\",0,\n"
+        + '{"P",\n{\n{"S","Эстет_Доработки"},\n{"S",""},\n{"S",""},\n'
+        + '{"S","79897a94-c23a-11ec-9c02-409f38fa3757"},\n{"S","'
+        + new
+        + '"}\n}\n},\n',
+        encoding="utf-8",
+    )
+    assert extension_db_updated_after_pending(
+        ib, pending, "Эстет_Доработки", exit_code=0
+    )
+    assert not extension_db_updated_after_pending(
+        ib, pending, "Эстет_Доработки", exit_code=1
+    )

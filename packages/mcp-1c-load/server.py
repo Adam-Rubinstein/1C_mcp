@@ -25,6 +25,8 @@ from onec_mcp_shared.db_update import (  # noqa: E402
     clear_db_update_required,
     db_already_updated_after_pending,
     db_update_pending,
+    extension_db_updated_after_pending,
+    latest_load_receipt_extension,
     log_has_db_update,
     mark_db_update_required,
     read_designer_log,
@@ -1271,12 +1273,9 @@ def update_db_cfg(
     manage_session: bool = False,
     force_close: bool = False,
     reopen_designer: bool = False,
+    extension: str | bool | None = None,
 ) -> str:
-    """Update the WORK/DEV database from the saved configuration.
-
-    On WORK, Enterprise stays blocked until designer.out contains
-    «Обновление конфигурации базы данных успешно завершено».
-    """
+    """Update the WORK/DEV database. Pass extension after an extension load."""
     if not confirm:
         return json_result(
             {
@@ -1306,15 +1305,27 @@ def update_db_cfg(
     root = Path(env("DUMP_TMP_ROOT", str(Path.cwd() / ".tmp"))) / "updatedb" / now_stamp()
     root.mkdir(parents=True, exist_ok=True)
 
+    ext_name = None
+    if extension is True:
+        ext_name = (env("ONEC_EXTENSION") or "").strip() or None
+    elif isinstance(extension, str) and extension.strip():
+        ext_name = extension.strip()
+    elif extension is None and _is_work_target(t):
+        ext_name = latest_load_receipt_extension()
+
     def _attempt(flag: str) -> dict:
         slot = "dynamic-plus" if flag.endswith("+") else "dynamic-minus"
         slot_dir = root / slot
         slot_dir.mkdir(parents=True, exist_ok=True)
+        args = ["/UpdateDBCfg", flag]
+        if ext_name:
+            args.extend(["-Extension", ext_name])
         result = run_designer(
-            ["/UpdateDBCfg", flag],
+            args,
             work_dir=slot_dir,
             target=target,
-            attach_storage=False,
+            attach_storage=bool(ext_name) and _is_work_target(t),
+            extension_storage=bool(ext_name),
             timeout_sec=3600,
         )
         text = read_designer_log(result.log_path)
@@ -1325,14 +1336,21 @@ def update_db_cfg(
             pending,
             exit_code=result.exit_code,
         )
+        ext_ok = (not phrase_ok) and bool(ext_name) and extension_db_updated_after_pending(
+            ib,
+            pending,
+            ext_name,
+            exit_code=result.exit_code,
+        )
         return {
             "flag": flag,
             "exitCode": result.exit_code,
             "logPath": result.log_path,
             "logTail": "\n".join(text.splitlines()[-40:]),
             "designerBusy": result.designer_busy,
-            "databaseUpdated": phrase_ok or noop_ok,
-            "noopAlreadyCurrent": noop_ok,
+            "databaseUpdated": phrase_ok or noop_ok or ext_ok,
+            "noopAlreadyCurrent": noop_ok or ext_ok,
+            "extension": ext_name,
             "_text": text,
         }
 
