@@ -189,6 +189,43 @@ def test_cfe_three_children_pass_sanity_with_baseline(tmp_path: Path):
     assert s["candidateChildCount"] == 3
 
 
+def test_cfe_three_children_pass_without_baseline(tmp_path: Path):
+    uid = "88888888-8888-8888-8888-888888888888"
+    cand = tmp_path / "cand.xml"
+    _write_cfe_cfg(
+        cand,
+        uuid=uid,
+        children=[
+            ("Language", "Русский"),
+            ("Role", "Доп_ОсновнаяРоль"),
+            ("Document", "ПеремещениеТоваров"),
+        ],
+    )
+    s = cr.sanity_check_configuration(cand)
+    assert s["ok"] is True
+
+
+def test_cfe_empty_root_still_refused(tmp_path: Path):
+    uid = "99999999-9999-9999-9999-999999999999"
+    cand = tmp_path / "cand.xml"
+    _write_cfe_cfg(cand, uuid=uid, children=[])
+    s = cr.sanity_check_configuration(cand)
+    assert s["ok"] is False
+    assert any("min 1" in e for e in s["errors"])
+
+
+def test_main_cf_floor_stays_50_even_with_baseline(tmp_path: Path):
+    uid = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    kids = [("DataProcessor", f"P{i}") for i in range(40)]
+    base = tmp_path / "base.xml"
+    cand = tmp_path / "cand.xml"
+    _write_cfg(base, uuid=uid, children=kids)
+    _write_cfg(cand, uuid=uid, children=kids)
+    s = cr.sanity_check_configuration(cand, baseline=base)
+    assert s["ok"] is False
+    assert any("min 50" in e for e in s["errors"])
+
+
 def test_cfe_without_ext_is_not_incomplete(tmp_path: Path):
     dump = tmp_path / "cfe"
     dump.mkdir()

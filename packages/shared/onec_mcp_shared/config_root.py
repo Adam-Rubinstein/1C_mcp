@@ -149,12 +149,11 @@ def sanity_check_configuration(
                     f"baseline={baseline_count} allow_extra={allow_extra_child}"
                 )
 
-    # Absolute floor only without a same-IB baseline. A new extension often has
-    # Language + Role + one adopted object (3). Shrink vs baseline is the real guard.
-    if baseline_count is None:
-        min_children = 1 if is_cfe_root else 50
-        if cand_count < min_children:
-            errors.append(f"ChildObjects count too low: {cand_count} (min {min_children})")
+    # CFE roots are small: a new extension often has Language + Role + one adopted
+    # object. Empty CFE root is still refused. Main CF keeps the large-config floor.
+    min_children = 1 if is_cfe_root else 50
+    if cand_count < min_children:
+        errors.append(f"ChildObjects count too low: {cand_count} (min {min_children})")
 
     return {
         "ok": not errors,
