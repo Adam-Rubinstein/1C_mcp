@@ -27,6 +27,23 @@ def _write_cfg(path: Path, *, uuid: str, children: list[tuple[str, str]]) -> Non
     )
 
 
+def _write_cfe_cfg(path: Path, *, uuid: str, children: list[tuple[str, str]]) -> None:
+    items = "\n".join(f"\t\t<{k}>{v}</{k}>" for k, v in children)
+    path.write_text(
+        f"""<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">
+\t<Configuration uuid="{uuid}">
+\t\t<ConfigurationExtensionPurpose>AddOn</ConfigurationExtensionPurpose>
+\t\t<ChildObjects>
+{items}
+\t\t</ChildObjects>
+\t</Configuration>
+</MetaDataObject>
+""",
+        encoding="utf-8",
+    )
+
+
 def test_includes_configuration_root():
     assert cr.includes_configuration_root(["Configuration"])
     assert cr.includes_configuration_root(["Configuration.xml"])
@@ -154,3 +171,65 @@ def test_copy_configuration_ext(tmp_path: Path):
     bad.mkdir()
     with pytest.raises(FileNotFoundError):
         cr.copy_configuration_ext(bad, staging)
+
+
+def test_cfe_three_children_pass_sanity_with_baseline(tmp_path: Path):
+    uid = "55555555-5555-5555-5555-555555555555"
+    kids = [
+        ("Language", "Русский"),
+        ("Role", "Доп_ОсновнаяРоль"),
+        ("Document", "ПеремещениеТоваров"),
+    ]
+    base = tmp_path / "base.xml"
+    cand = tmp_path / "cand.xml"
+    _write_cfe_cfg(base, uuid=uid, children=kids[:2])
+    _write_cfe_cfg(cand, uuid=uid, children=kids)
+    s = cr.sanity_check_configuration(cand, baseline=base, allow_extra_child=1)
+    assert s["ok"] is True
+    assert s["candidateChildCount"] == 3
+
+
+def test_cfe_without_ext_is_not_incomplete(tmp_path: Path):
+    dump = tmp_path / "cfe"
+    dump.mkdir()
+    uid = "66666666-6666-6666-6666-666666666666"
+    _write_cfe_cfg(
+        dump / "Configuration.xml",
+        uuid=uid,
+        children=[("Language", "Русский"), ("Role", "Доп_ОсновнаяРоль")],
+    )
+    assert cr.configuration_ext_missing(dump) == []
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    assert cr.copy_configuration_ext(dump, staging) == []
+
+
+def test_prepared_cfe_staging_without_ext_ok(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("DUMP_TMP_ROOT", str(tmp_path))
+    uid = "77777777-7777-7777-7777-777777777777"
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    kids = [
+        ("Language", "Русский"),
+        ("Role", "Доп_ОсновнаяРоль"),
+        ("Document", "ПеремещениеТоваров"),
+    ]
+    baseline = staging / "_baseline_Configuration.xml"
+    cfg = staging / "Configuration.xml"
+    _write_cfe_cfg(baseline, uuid=uid, children=kids[:2])
+    _write_cfe_cfg(cfg, uuid=uid, children=kids)
+    cr.write_prepared_marker(
+        staging,
+        target="dev",
+        ib="C:/ib",
+        new_object="Document.ПеремещениеТоваров",
+        baseline_xml=baseline,
+        baseline_child_count=2,
+    )
+    g = cr.gate_configuration_root_load(
+        ["Configuration", "Document.ПеремещениеТоваров"],
+        source_dir=staging,
+        repo_cf=tmp_path / "other",
+    )
+    assert g is not None
+    assert g["ok"] is True

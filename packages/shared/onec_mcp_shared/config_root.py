@@ -32,6 +32,20 @@ def _required_markers() -> tuple[str, ...]:
     return tuple(part.strip() for part in raw.split(",") if part.strip())
 
 
+def is_cfe_configuration_xml(xml_path: Path | str | None) -> bool:
+    """True when Configuration.xml belongs to an extension, not the main CF."""
+    if not xml_path:
+        return False
+    path = Path(xml_path)
+    if not path.is_file():
+        return False
+    raw = path.read_text(encoding="utf-8", errors="replace")
+    if "<ConfigurationExtensionPurpose>" in raw:
+        return True
+    ext_name = os.environ.get("ONEC_EXTENSION", "").strip()
+    return bool(ext_name) and f"<Name>{ext_name}</Name>" in raw
+
+
 def includes_configuration_root(objects: list[str]) -> bool:
     for raw in objects:
         n = (raw or "").strip().replace("\\", "/")
@@ -108,11 +122,7 @@ def sanity_check_configuration(
     cand_uuid = read_configuration_uuid(candidate)
     cand_count = child_objects_count(candidate)
     names = child_object_names(candidate)
-    raw = candidate.read_text(encoding="utf-8", errors="replace")
-    ext_name = os.environ.get("ONEC_EXTENSION", "").strip()
-    is_cfe_root = "<ConfigurationExtensionPurpose>" in raw or (
-        bool(ext_name) and f"<Name>{ext_name}</Name>" in raw
-    )
+    is_cfe_root = is_cfe_configuration_xml(candidate)
 
     if not is_cfe_root:
         for marker in _required_markers():
@@ -139,10 +149,12 @@ def sanity_check_configuration(
                     f"baseline={baseline_count} allow_extra={allow_extra_child}"
                 )
 
-    # Absolute floor — an empty or tiny root is never OK
-    min_children = 10 if is_cfe_root else 50
-    if cand_count < min_children:
-        errors.append(f"ChildObjects count too low: {cand_count} (min {min_children})")
+    # Absolute floor only without a same-IB baseline. A new extension often has
+    # Language + Role + one adopted object (3). Shrink vs baseline is the real guard.
+    if baseline_count is None:
+        min_children = 1 if is_cfe_root else 50
+        if cand_count < min_children:
+            errors.append(f"ChildObjects count too low: {cand_count} (min {min_children})")
 
     return {
         "ok": not errors,
@@ -281,6 +293,11 @@ def patch_child_objects(configuration_xml: Path, *, kind: str, object_name: str)
 def configuration_ext_missing(dump_or_staging: Path) -> list[str]:
     """Return required Ext relative paths missing under dump/staging root."""
     root = Path(dump_or_staging)
+    # Empty/new extension dumps often have no Ext/ at all. Main-CF CI files
+    # are not emitted for CFE. Missing Ext on a CFE root is not a wipe of the
+    # main configuration homepage (incident 5318).
+    if is_cfe_configuration_xml(root / "Configuration.xml"):
+        return []
     missing: list[str] = []
     for rel in _REQUIRED_EXT_REL:
         if not (root / Path(rel)).is_file():
@@ -300,6 +317,8 @@ def copy_configuration_ext(source_dump: Path, staging: Path) -> list[str]:
     """
     src_ext = Path(source_dump) / "Ext"
     if not src_ext.is_dir():
+        if is_cfe_configuration_xml(Path(source_dump) / "Configuration.xml"):
+            return []
         raise FileNotFoundError(
             f"Ext/ missing in IB Configuration dump: {source_dump}. "
             "Partial dump without Ext — reconnect storage / re-dump Configuration "

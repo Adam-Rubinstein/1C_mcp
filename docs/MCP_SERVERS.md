@@ -64,7 +64,7 @@ Important refuse / recovery `step` values:
 | `work_designer_busy` | Wait / force_close; never `taskkill /IM 1cv8.exe` |
 | `refuse_parent_object` | Prefer `Document.X.Form.Y`, not whole Document |
 | `fix_forms_incomplete` | Form dump missing `Ext/Form.xml` |
-| `fix_configuration_ext_incomplete` | Loading Configuration without `Ext/` wipes UI |
+| `fix_configuration_ext_incomplete` | Loading main Configuration without `Ext/` wipes UI. Empty extension dumps may omit `Ext/` |
 | `fix_adopted_uuids` | Extension Adopted uuid ≠ main Attribute uuid |
 
 Session notes (after toolkit `2a0b780`+):

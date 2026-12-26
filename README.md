@@ -64,7 +64,7 @@ MCP (Model Context Protocol) — способ подключить к ИИ-ре�
 - **Не** поднимать DEV (InfoBase2) пользователю — это песочница агента.
 - Optional `ONEC_STORAGE_*` — explicit `/ConfigurationRepository*` on reopen.
 - **Adopted UUID gate:** before `load_prepare_work` / `load_objects`, MCP compares cfe `ExtendedConfigurationObject` to main CF Attribute `uuid`. Mismatch → refuse load (`fix_adopted_uuids`). Do not invent UUIDs; load **main** CF first for new Adopted attrs.
-- **Configuration root / Ext gate (5318):** never load `Configuration.xml` from git/`REPO_CF`. Never load Configuration **without** required `Ext/` (wipes HomePage/CI on the IB). New object → `prepare_new_main_object` (dump root+Ext from same IB → staging). Ext wiped → `restore_configuration_ext`. Load listFile must use `Configuration.xml`. Dump of Configuration without Ext → `fix_configuration_ext_incomplete`.
+- **Configuration root / Ext gate (5318):** never load `Configuration.xml` from git/`REPO_CF`. Never load **main** Configuration **without** required `Ext/` (wipes HomePage/CI on the IB). A new empty extension dump may have no `Ext/` and only a few ChildObjects — that is valid. New object → `prepare_new_main_object` (dump root+Ext from same IB → staging). Ext wiped → `restore_configuration_ext`. Load listFile must use `Configuration.xml`. Dump of **main** Configuration without Ext → `fix_configuration_ext_incomplete`.
 
 Если объекты в **хранилище** не захвачены, load вернёт `objectsToCapture` — не «тихий» успех.
 
